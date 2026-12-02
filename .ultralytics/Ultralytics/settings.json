@@ -1,0 +1,19 @@
+{
+  "settings_version": "0.0.8",
+  "datasets_dir": "D:\\projek web dan sistem\\weather-app\\datasets",
+  "weights_dir": "weights",
+  "runs_dir": "runs",
+  "uuid": "2cf77777bbac3b4ce3c579d69943550a477779305e26283a9684dcf2834471b3",
+  "sync": true,
+  "api_key": "",
+  "openai_api_key": "",
+  "clearml": true,
+  "comet": true,
+  "dvc": true,
+  "mlflow": true,
+  "raytune": true,
+  "tensorboard": false,
+  "wandb": false,
+  "vscode_msg": true,
+  "openvino_msg": true
+}
