@@ -38,3 +38,9 @@ Selanjutnya, kalau `model.pth` sudah ada, cukup jalankan `python app.py`.
 Upload `train.py`, lalu di sel notebook:
 `!python train.py --data "../input/<nama-dataset>" --epochs 10`
 Download `model.pth` dari output, taruh di folder ini.
+
+menjalankan nya
+
+cd weather-app
+.\venv\Scripts\Activate.ps1
+python app.py
