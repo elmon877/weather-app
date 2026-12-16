@@ -3,3 +3,9 @@
 __pycache__/
 *.pyc
 .env
+
+.torch_cache/
+dataset/
+
+.torch_cache/
+dataset/
