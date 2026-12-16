@@ -837,21 +837,54 @@
   }
   function typeInto(el, text) { el.textContent = text; msgs.scrollTop = msgs.scrollHeight; }
 
+  async function detectUserCoords(text) {
+    if (!/(lokasi saya|lokasiku|di sini|disini|tempat saya|sekitar saya)/i.test(text)) return null;
+    if (navigator.geolocation) {
+      try {
+        const pos = await new Promise((resolve, reject) =>
+          navigator.geolocation.getCurrentPosition(resolve, reject, { timeout: 5000 })
+        );
+        return { lat: pos.coords.latitude, lon: pos.coords.longitude };
+      } catch (_) {}
+    }
+    try {
+      const ipRes = await fetch("https://ipapi.co/json/");
+      if (ipRes.ok) {
+        const ipData = await ipRes.json();
+        if (ipData.latitude && ipData.longitude) {
+          return { lat: ipData.latitude, lon: ipData.longitude };
+        }
+      }
+    } catch (_) {}
+    return null;
+  }
   async function ask(text) {
     text = text.trim(); if (!text) return;
     bubble("me", text); qIn.value = "";
     const el = bubble("bot", "Mencari jawaban…");
-    const wi = weatherIntent(text);
-    if (wi) { answerWeather(el, wi); return; }
+    // Semua pertanyaan diteruskan ke /chat agar diproses Ollama + Open-Meteo backend & tersimpan di PostgreSQL
+    const coords = await detectUserCoords(text);
     try {
-      const res = await fetch("/chat", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ message: text, history: chatHistory, weather_context: lastContext }) });
-      const data = await res.json().catch(() => null);
-      if (res.ok && data && data.reply) {
-        chatHistory.push({ role: "user", content: text }, { role: "assistant", content: data.reply });
-        typeInto(el, data.reply); return;
+      const res = await fetch("/chat", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ message: text, history: chatHistory, weather_context: lastContext, ...(coords || {}) }) });
+      if (!res.ok) {
+        const data = await res.json().catch(() => null);
+        const hit = findAnswer(text);
+        typeInto(el, hit ? hit.a : ((data && data.error) || "Ollama lokal belum tersedia."));
+        return;
       }
-      const hit = findAnswer(text);
-      typeInto(el, hit ? hit.a : ((data && data.error) || "Ollama lokal belum tersedia."));
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder("utf-8");
+      let fullReply = "";
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        fullReply += decoder.decode(value, { stream: true });
+        typeInto(el, fullReply);
+      }
+      if (fullReply.trim()) {
+        chatHistory.push({ role: "user", content: text }, { role: "assistant", content: fullReply.trim() });
+        return;
+      }
     } catch (_) {
       const hit = findAnswer(text);
       typeInto(el, hit ? hit.a : "Gagal terhubung ke server lokal.");
@@ -888,8 +921,18 @@
       lastContext = summary; loadHistory();
       try {
         const cr = await fetch("/chat", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ message: `Jelaskan singkat hasil foto cuaca ini: ${summary}`, history: chatHistory, weather_context: summary }) });
-        const cd = await cr.json().catch(() => null);
-        if (cr.ok && cd && cd.reply) { typeInto(botEl, `${summary}\n\n${cd.reply}`); return; }
+        if (cr.ok && cr.body) {
+          const reader = cr.body.getReader();
+          const decoder = new TextDecoder("utf-8");
+          let photoReply = "";
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            photoReply += decoder.decode(value, { stream: true });
+            typeInto(botEl, `${summary}\n\n${photoReply}`);
+          }
+          if (photoReply.trim()) return;
+        }
       } catch (_) {}
       typeInto(botEl, summary);
     } catch (_) { typeInto(botEl, "Gagal terhubung ke server."); }

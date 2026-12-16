@@ -17,7 +17,7 @@ import requests
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from flask import Flask, jsonify, render_template, request, send_from_directory
+from flask import Flask, Response, jsonify, render_template, request, send_from_directory, stream_with_context
 from PIL import Image, UnidentifiedImageError
 from torchvision import models, transforms
 
@@ -167,7 +167,14 @@ def resolve_ollama_model() -> str | None:
     if OLLAMA_MODEL:
         return OLLAMA_MODEL
     models_list = get_ollama_models()
-    return models_list[0] if models_list else None
+    if not models_list:
+        return None
+    preferred = ("llama3.2:1b", "qwen2.5:3b", "llama3.2:3b")
+    for pref in preferred:
+        for m in models_list:
+            if m.startswith(pref):
+                return m
+    return models_list[0]
 
 
 @app.route("/")
@@ -418,6 +425,109 @@ def predict():
     )
 
 
+
+
+def fetch_weather_by_coords(lat: float, lon: float) -> str:
+    """Ambil data cuaca real-time Open-Meteo + nama wilayah dari koordinat GPS."""
+    place_name = f"Koordinat {round(lat, 4)}, {round(lon, 4)}"
+    try:
+        rev = requests.get(
+            "https://nominatim.openstreetmap.org/reverse",
+            params={"lat": lat, "lon": lon, "format": "json", "zoom": 10},
+            headers={"User-Agent": "AI-Weather-Langit/1.0"},
+            timeout=2,
+        ).json()
+        addr = rev.get("address", {})
+        city = addr.get("city") or addr.get("town") or addr.get("county") or addr.get("regency") or ""
+        state = addr.get("state") or ""
+        parts = [p for p in (city, state, "Indonesia") if p]
+        if parts:
+            place_name = ", ".join(parts)
+    except Exception:
+        pass
+    try:
+        w_resp = requests.get(
+            "https://api.open-meteo.com/v1/forecast",
+            params={
+                "latitude": lat,
+                "longitude": lon,
+                "current": "temperature_2m,relative_humidity_2m,apparent_temperature,precipitation,weather_code,wind_speed_10m",
+                "timezone": "auto",
+            },
+            timeout=2,
+        ).json()
+        cur = w_resp.get("current", {})
+        if not cur:
+            return ""
+        wmo = {
+            0: "Cerah", 1: "Cerah berawan", 2: "Berawan sebagian", 3: "Berawan tebal",
+            45: "Berkabut", 51: "Gerimis ringan", 61: "Hujan ringan", 63: "Hujan sedang",
+            65: "Hujan lebat", 80: "Hujan lokal", 95: "Badai petir"
+        }
+        kondisi = wmo.get(cur.get("weather_code"), f"Kode cuaca {cur.get('weather_code')}")
+        raw_t = str(cur.get("time", ""))
+        waktu_fmt = raw_t.replace("T", " pukul ") + " WIB" if "T" in raw_t else raw_t
+        return (
+            f"Data Cuaca Valid Open-Meteo ({place_name}, {waktu_fmt}): "
+            f"Kondisi {kondisi}, Suhu {cur.get('temperature_2m')}°C (terasa {cur.get('apparent_temperature')}°C), "
+            f"Kelembapan {cur.get('relative_humidity_2m')}%, Curah hujan {cur.get('precipitation')} mm, "
+            f"Angin {cur.get('wind_speed_10m')} km/jam."
+        )
+    except Exception:
+        return ""
+
+
+def fetch_realtime_weather(user_msg: str) -> str:
+    """Deteksi nama kota dari pesan user dan ambil cuaca real-time dari Open-Meteo."""
+    import re
+    low = user_msg.lower()
+    if not any(k in low for k in ("cuaca", "suhu", "hujan", "angin", "panas", "dingin", "prakiraan", "iklim")):
+        return ""
+    m = re.search(r"(?:di|kota|daerah|wilayah)\s+([a-zA-Z\s]{3,30})", user_msg, re.IGNORECASE)
+    if not m:
+        return ""
+    city = re.sub(r"\b(hari ini|sekarang|besok|saat ini|bagaimana|gimana|ya|dong|bro)\b", "", m.group(1), flags=re.IGNORECASE).strip(" ?.,!")
+    if len(city) < 3:
+        return ""
+    try:
+        geo = requests.get(
+            "https://geocoding-api.open-meteo.com/v1/search",
+            params={"name": city, "count": 1, "language": "id", "format": "json"},
+            timeout=2,
+        ).json()
+        results = geo.get("results")
+        if not results:
+            return ""
+        loc = results[0]
+        w_resp = requests.get(
+            "https://api.open-meteo.com/v1/forecast",
+            params={
+                "latitude": loc["latitude"],
+                "longitude": loc["longitude"],
+                "current": "temperature_2m,relative_humidity_2m,apparent_temperature,precipitation,weather_code,wind_speed_10m",
+                "timezone": "auto",
+            },
+            timeout=2,
+        ).json()
+        cur = w_resp.get("current", {})
+        if not cur:
+            return ""
+        wmo = {
+            0: "Cerah", 1: "Cerah berawan", 2: "Berawan sebagian", 3: "Berawan tebal",
+            45: "Berkabut", 51: "Gerimis ringan", 61: "Hujan ringan", 63: "Hujan sedang",
+            65: "Hujan lebat", 80: "Hujan lokal", 95: "Badai petir"
+        }
+        kondisi = wmo.get(cur.get("weather_code"), f"Kode cuaca {cur.get('weather_code')}")
+        return (
+            f"Data Real-Time Open-Meteo untuk {loc['name']}, {loc.get('country', '')} "
+            f"(waktu lokal {cur.get('time')}): Kondisi {kondisi}, Suhu {cur.get('temperature_2m')}°C "
+            f"(terasa seperti {cur.get('apparent_temperature')}°C), Kelembapan {cur.get('relative_humidity_2m')}%, "
+            f"Curah hujan {cur.get('precipitation')} mm, Kecepatan angin {cur.get('wind_speed_10m')} km/jam."
+        )
+    except Exception:
+        return ""
+
+
 @app.route("/chat", methods=["POST"])
 def chat():
     payload = request.get_json(silent=True) or {}
@@ -427,6 +537,23 @@ def chat():
 
     history = payload.get("history") or []
     weather_context = (payload.get("weather_context") or "").strip()
+    user_lat = payload.get("lat")
+    user_lon = payload.get("lon")
+    if user_lat is not None and user_lon is not None:
+        live_weather = fetch_weather_by_coords(float(user_lat), float(user_lon))
+    else:
+        live_weather = fetch_realtime_weather(message)
+        if not live_weather and any(k in message.lower() for k in ("lokasi saya", "lokasiku", "di sini", "disini", "tempat saya", "sekitar saya")):
+            try:
+                ip_info = requests.get("http://ip-api.com/json/", timeout=2).json()
+                if ip_info.get("status") == "success":
+                    live_weather = fetch_weather_by_coords(float(ip_info["lat"]), float(ip_info["lon"]))
+            except Exception:
+                pass
+            if not live_weather:
+                live_weather = fetch_weather_by_coords(5.5483, 95.3238)
+    if live_weather:
+        weather_context = f"{weather_context}\n{live_weather}".strip()
 
     try:
         chosen_model = resolve_ollama_model()
@@ -442,37 +569,82 @@ def chat():
             source="unavailable",
         ), 503
 
+    recent_preds, _ = db.get_recent_predictions(limit=1)
+    pred_summary = ""
+    if recent_preds:
+        lines = [
+            f"- File '{r['filename']}': {r['weather_label']} (keyakinan {round(r['confidence']*100, 1)}%)"
+            for r in recent_preds
+        ]
+        pred_summary = "\n\nRiwayat analisis foto cuaca terakhir di database:\n" + "\n".join(lines)
     system_prompt = (
-        "Kamu adalah asisten cuaca ramah berbahasa Indonesia untuk aplikasi web Langit. "
-        "Aplikasi ini mengenali 7 kelas cuaca dari dataset terlatih: Berawan (Cloudy), Hujan es (Hail), "
-        "Hujan (Rain), Cerah (Shine), Salju (Snow), Badai (Storm), dan Matahari terbit (Sunrise). "
-        "Jawab pertanyaan seputar cuaca, fenomena alam, atau hasil analisis foto dataset dengan ringkas, "
-        "akurat, dan mudah dipahami."
+        "Kamu adalah AI Weather untuk aplikasi Langit. Jawab singkat, ramah, dan akurat dalam bahasa Indonesia. "
+        "Salin angka, tanggal, dan nama kota persis seperti yang tertulis di konteks cuaca tanpa mengubah tahun atau menambah kalimat penolakan. "
+        "Jangan bahas riwayat foto atau statistik database kecuali ditanya."
     )
     if weather_context:
-        system_prompt += f"\n\nKonteks saat ini:\n{weather_context}"
-
+        system_prompt += f"\n\nKonteks cuaca real-time / sesi saat ini:\n{weather_context}"
+    if pred_summary:
+        system_prompt += pred_summary
     messages = [{"role": "system", "content": system_prompt}]
-    for item in history[-6:]:
-        role = item.get("role")
-        content = (item.get("content") or "").strip()
-        if role in ("user", "assistant") and content:
-            messages.append({"role": role, "content": content})
-    messages.append({"role": "user", "content": message})
+    db_history = db.get_recent_chat_logs(limit=3)
+    all_logs = db.get_recent_chat_logs(limit=50)
+    cuaca_count = sum(1 for r in all_logs if any(w in (r.get("user_message") or "").lower() for w in ("cuaca", "suhu", "hujan", "lokasi")))
+    system_prompt += f"\n\nStatistik sesi PostgreSQL: Total percakapan tersimpan = {len(all_logs)} kali, pertanyaan tentang cuaca/lokasi = {cuaca_count} kali."
+    for row in db_history:
+        u_msg = (row.get("user_message") or "").strip()
+        a_msg = (row.get("assistant_reply") or "").strip()
+        if u_msg and a_msg:
+            messages.append({"role": "user", "content": u_msg})
+            messages.append({"role": "assistant", "content": a_msg})
+    if not db_history:
+        for item in history[-8:]:
+            role = item.get("role")
+            content = (item.get("content") or "").strip()
+            if role in ("user", "assistant") and content:
+                messages.append({"role": role, "content": content})
+    if live_weather:
+        user_prompt = (
+            f"Pertanyaan user: {message}\n"
+            f"Fakta cuaca resmi yang sudah diambil untuk lokasi user: {live_weather}\n"
+            f"Tugas: Sampaikan fakta cuaca di atas kepada user dalam 2-3 kalimat bahasa Indonesia yang ramah dan alami. Jangan tulis label 'Fakta cuaca resmi' dan jangan menolak."
+        )
+    else:
+        user_prompt = message
+    messages.append({"role": "user", "content": user_prompt})
 
+    import json as _json
     try:
         resp = requests.post(
             f"{OLLAMA_URL}/api/chat",
-            json={"model": chosen_model, "messages": messages, "stream": False},
-            timeout=60,
+            json={
+                "model": chosen_model,
+                "messages": messages,
+                "stream": True,
+                "keep_alive": "30m",
+                "options": {"num_predict": 180, "num_ctx": 768, "temperature": 0.3, "num_thread": 4},
+            },
+            stream=True,
+            timeout=180,
         )
         resp.raise_for_status()
-        data = resp.json()
-        reply = (data.get("message") or {}).get("content", "").strip()
-        if not reply:
-            return jsonify(error="Ollama tidak mengembalikan jawaban.", source="error"), 502
-        db.save_chat_log(message, reply, chosen_model, "ollama")
-        return jsonify(reply=reply, model=chosen_model, source="ollama")
+        def generate():
+            full_parts = []
+            for line in resp.iter_lines(decode_unicode=True):
+                if not line:
+                    continue
+                try:
+                    chunk = _json.loads(line)
+                    token = (chunk.get("message") or {}).get("content", "")
+                    if token:
+                        full_parts.append(token)
+                        yield token
+                except Exception:
+                    continue
+            final_reply = "".join(full_parts).strip()
+            if final_reply:
+                db.save_chat_log(message, final_reply, chosen_model, "ollama")
+        return Response(stream_with_context(generate()), mimetype="text/plain; charset=utf-8")
     except requests.RequestException as exc:
         return jsonify(
             error=f"Gagal menghubungi Ollama ({chosen_model}): {exc}",

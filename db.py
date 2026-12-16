@@ -173,3 +173,22 @@ def save_chat_log(
                 return int(row[0]) if row else None
     except Exception:
         return None
+def get_recent_chat_logs(limit: int = 10) -> list[dict]:
+    """Ambil riwayat percakapan terbaru dari PostgreSQL untuk memori AI."""
+    try:
+        with get_conn() as conn:
+            with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                cur.execute(
+                    """
+                    SELECT user_message, assistant_reply
+                    FROM chat_logs
+                    ORDER BY id DESC
+                    LIMIT %s;
+                    """,
+                    (limit,),
+                )
+                rows = cur.fetchall()
+                rows.reverse()
+                return [dict(r) for r in rows]
+    except Exception:
+        return []
